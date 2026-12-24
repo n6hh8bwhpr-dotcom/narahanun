@@ -52,7 +52,10 @@ jobs:
 
           request = urllib.request.Request(
               api + "?" + params,
-              headers={"User-Agent": "Mozilla/5.0"}
+              headers={
+                  "User-Agent": "Mozilla/5.0",
+                  "Accept": "application/xml"
+              }
           )
 
           try:
@@ -61,11 +64,28 @@ jobs:
                   root = ET.fromstring(response.read())
           except urllib.error.HTTPError as e:
               raise SystemExit(f"HTTP ERROR: {e.code}")
+          except urllib.error.URLError:
+              raise SystemExit("NETWORK ERROR")
+          except ET.ParseError:
+              raise SystemExit("XML PARSE ERROR")
           except Exception as e:
               raise SystemExit(type(e).__name__)
 
           for element in root.iter():
               element.tag = element.tag.split("}")[-1]
+
+          def safe(value):
+              return str(value or "").replace(key, "***").replace(
+                  urllib.parse.quote(key, safe=""), "***"
+              )
+
+          code = root.findtext(".//resultCode")
+          message = root.findtext(".//resultMsg")
+
+          print("Result code:", safe(code))
+          print("Result message:", safe(message))
+          print("Start date:", start.strftime("%m/%d/%Y"))
+          print("End date:", now.strftime("%m/%d/%Y"))
 
           articles = []
 
@@ -75,17 +95,29 @@ jobs:
                   for child in item
               }
 
-              if not any(k.lower() in ("title", "newstitle") for k in fields):
+              if not any(
+                  k.lower() in (
+                      "title",
+                      "newstitle",
+                      "articletitle"
+                  )
+                  for k in fields
+              ):
                   continue
 
               articles.append({
-                  k: v.replace(key, "***")
+                  k: safe(v)
                   for k, v in fields.items()
-                  if k.lower() not in ("servicekey", "apikey")
+                  if k.lower() not in (
+                      "servicekey",
+                      "apikey"
+                  )
               })
 
           if not articles:
-              print("XML fields:", sorted(set(e.tag for e in root.iter())))
+              print("XML fields:", sorted(
+                  set(e.tag for e in root.iter())
+              ))
               raise SystemExit("No policy news received")
 
           result = {
@@ -95,7 +127,12 @@ jobs:
           }
 
           with open("policy.json", "w", encoding="utf-8") as f:
-              json.dump(result, f, ensure_ascii=False, indent=2)
+              json.dump(
+                  result,
+                  f,
+                  ensure_ascii=False,
+                  indent=2
+              )
 
           print("Saved", len(articles), "policy articles")
           PY
