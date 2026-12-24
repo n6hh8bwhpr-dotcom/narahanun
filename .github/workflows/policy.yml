@@ -26,6 +26,7 @@ jobs:
           python - <<'PY'
           import os
           import json
+          import time
           import urllib.request
           import urllib.parse
           import urllib.error
@@ -44,81 +45,108 @@ jobs:
           now = datetime.now(timezone(timedelta(hours=9)))
           start = now - timedelta(days=6)
 
-          params = urllib.parse.urlencode({
-              "serviceKey": key,
-              "startDate": start.strftime("%m/%d/%Y"),
-              "endDate": now.strftime("%m/%d/%Y")
-          })
-
-          request = urllib.request.Request(
-              api + "?" + params,
-              headers={
-                  "User-Agent": "Mozilla/5.0",
-                  "Accept": "application/xml"
-              }
-          )
-
-          try:
-              with urllib.request.urlopen(request, timeout=60) as response:
-                  print("HTTP status:", response.status)
-                  root = ET.fromstring(response.read())
-          except urllib.error.HTTPError as e:
-              raise SystemExit(f"HTTP ERROR: {e.code}")
-          except urllib.error.URLError:
-              raise SystemExit("NETWORK ERROR")
-          except ET.ParseError:
-              raise SystemExit("XML PARSE ERROR")
-          except Exception as e:
-              raise SystemExit(type(e).__name__)
-
-          for element in root.iter():
-              element.tag = element.tag.split("}")[-1]
+          formats = [
+              "%Y%m%d",
+              "%Y-%m-%d",
+              "%Y/%m/%d",
+              "%m/%d/%Y"
+          ]
 
           def safe(value):
               return str(value or "").replace(key, "***").replace(
                   urllib.parse.quote(key, safe=""), "***"
               )
 
-          code = root.findtext(".//resultCode")
-          message = root.findtext(".//resultMsg")
-
-          print("Result code:", safe(code))
-          print("Result message:", safe(message))
-          print("Start date:", start.strftime("%m/%d/%Y"))
-          print("End date:", now.strftime("%m/%d/%Y"))
-
           articles = []
 
-          for item in root.iter():
-              fields = {
-                  child.tag: "".join(child.itertext()).strip()
-                  for child in item
-              }
+          for fmt in formats:
+              start_date = start.strftime(fmt)
+              end_date = now.strftime(fmt)
 
-              if not any(
-                  k.lower() in (
-                      "title",
-                      "newstitle",
-                      "articletitle"
-                  )
-                  for k in fields
-              ):
-                  continue
+              print("Trying dates:", start_date, end_date)
 
-              articles.append({
-                  k: safe(v)
-                  for k, v in fields.items()
-                  if k.lower() not in (
-                      "servicekey",
-                      "apikey"
-                  )
+              params = urllib.parse.urlencode({
+                  "serviceKey": key,
+                  "startDate": start_date,
+                  "endDate": end_date
               })
 
+              request = urllib.request.Request(
+                  api + "?" + params,
+                  headers={
+                      "User-Agent": "Mozilla/5.0",
+                      "Accept": "application/xml"
+                  }
+              )
+
+              root = None
+
+              for attempt in range(3):
+                  try:
+                      with urllib.request.urlopen(
+                          request, timeout=60
+                      ) as response:
+                          print("HTTP status:", response.status)
+                          root = ET.fromstring(response.read())
+                      break
+                  except urllib.error.HTTPError as e:
+                      print("HTTP ERROR:", e.code)
+                      if e.code not in (429, 500, 502, 503, 504):
+                          break
+                  except urllib.error.URLError as e:
+                      print("NETWORK ERROR:", safe(e.reason))
+                  except Exception as e:
+                      print("ERROR:", type(e).__name__)
+
+                  time.sleep(5)
+
+              if root is None:
+                  continue
+
+              for element in root.iter():
+                  element.tag = element.tag.split("}")[-1]
+
+              code = root.findtext(".//resultCode")
+              message = root.findtext(".//resultMsg")
+
+              print("Result code:", safe(code))
+              print("Result message:", safe(message))
+
+              for item in root.iter():
+                  fields = {
+                      child.tag: "".join(
+                          child.itertext()
+                      ).strip()
+                      for child in item
+                  }
+
+                  if not any(
+                      k.lower() in (
+                          "title",
+                          "newstitle",
+                          "articletitle"
+                      )
+                      for k in fields
+                  ):
+                      continue
+
+                  articles.append({
+                      k: safe(v)
+                      for k, v in fields.items()
+                      if k.lower() not in (
+                          "servicekey",
+                          "apikey"
+                      )
+                  })
+
+              if articles:
+                  print("Working date format:", fmt)
+                  break
+
           if not articles:
-              print("XML fields:", sorted(
-                  set(e.tag for e in root.iter())
-              ))
-              raise SystemExit("No policy news received")
+              raise SystemExit(
+                  "No policy news received in tested date formats"
+              )
 
           result = {
               "updated_at": now.isoformat(),
