@@ -1,0 +1,83 @@
+name: Update Assembly Bills
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-bills
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch Assembly Data
+        env:
+          ASSEMBLY_API_KEY: ${{ secrets.ASSEMBLY_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          import json
+          import urllib.request
+          import urllib.parse
+          from datetime import datetime, timezone
+
+          api = "https://open.assembly.go.kr/portal/openapi/nzmimeepazxkubdpn"
+
+          params = urllib.parse.urlencode({
+              "KEY": os.environ["ASSEMBLY_API_KEY"],
+              "Type": "json",
+              "AGE": "22",
+              "pIndex": 1,
+              "pSize": 100
+          })
+
+          try:
+              with urllib.request.urlopen(api + "?" + params, timeout=60) as response:
+                  data = json.load(response)
+          except Exception:
+              raise SystemExit("API request failed")
+
+          rows = []
+
+          for item in data.get("nzmimeepazxkubdpn", []):
+              if "row" in item:
+                  rows.extend(item["row"])
+
+          if not rows:
+              raise SystemExit("No bill data received")
+
+          rows.sort(
+              key=lambda x: x.get("PROPOSE_DT") or "",
+              reverse=True
+          )
+
+          result = {
+              "updated_at": datetime.now(timezone.utc).isoformat(),
+              "source": "열린국회정보",
+              "bills": rows
+          }
+
+          with open("bills.json", "w", encoding="utf-8") as f:
+              json.dump(result, f, ensure_ascii=False, indent=2)
+
+          print("Saved", len(rows), "bills")
+          PY
+
+      - name: Save Data
+        run: |
+          git config user.name "narahanun-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add bills.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Update assembly bills"
+            git push
+          fi
