@@ -28,31 +28,57 @@ jobs:
           import json
           import urllib.request
           import urllib.parse
+          import urllib.error
           from datetime import datetime, timezone
 
-          api = "https://open.assembly.go.kr/portal/openapi/nzmimeepazxkubdpn"
+          key = os.environ.get("ASSEMBLY_API_KEY", "").strip()
+
+          if not key:
+              raise SystemExit("ERROR: API KEY is missing")
+
+          print("API KEY registered")
+
+          service = "nzmimeepazxkubdpn"
+          api = "https://open.assembly.go.kr/portal/openapi/" + service
 
           params = urllib.parse.urlencode({
-              "KEY": os.environ["ASSEMBLY_API_KEY"],
+              "KEY": key,
               "Type": "json",
               "AGE": "22",
               "pIndex": 1,
               "pSize": 100
           })
 
+          request = urllib.request.Request(
+              api + "?" + params,
+              headers={
+                  "User-Agent": "Mozilla/5.0",
+                  "Accept": "application/json"
+              }
+          )
+
           try:
-              with urllib.request.urlopen(api + "?" + params, timeout=60) as response:
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  print("HTTP status:", response.status)
                   data = json.load(response)
-          except Exception:
-              raise SystemExit("API request failed")
+          except urllib.error.HTTPError as e:
+              raise SystemExit(f"HTTP ERROR: {e.code}")
+          except urllib.error.URLError as e:
+              raise SystemExit("NETWORK ERROR: " + str(e.reason).replace(key, "***"))
+          except json.JSONDecodeError:
+              raise SystemExit("ERROR: Response is not JSON")
+          except Exception as e:
+              raise SystemExit(type(e).__name__)
 
           rows = []
 
-          for item in data.get("nzmimeepazxkubdpn", []):
+          for item in data.get(service, []):
               if "row" in item:
                   rows.extend(item["row"])
 
           if not rows:
+              result = data.get("RESULT", {})
+              print("API result:", str(result).replace(key, "***"))
               raise SystemExit("No bill data received")
 
           rows.sort(
