@@ -1,0 +1,112 @@
+name: Update Policy News
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 * * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-policy
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch Policy News
+        env:
+          POLICY_API_KEY: ${{ secrets.POLICY_API_KEY }}
+        run: |
+          python - <<'PY'
+          import os
+          import json
+          import urllib.request
+          import urllib.parse
+          import urllib.error
+          import xml.etree.ElementTree as ET
+          from datetime import datetime, timedelta, timezone
+
+          key = os.environ.get("POLICY_API_KEY", "").strip()
+
+          if not key:
+              raise SystemExit("API KEY missing")
+
+          print("API KEY registered")
+
+          api = "https://apis.data.go.kr/1371000/policyNewsService2/policyNewsList2"
+
+          now = datetime.now(timezone(timedelta(hours=9)))
+          start = now - timedelta(days=6)
+
+          params = urllib.parse.urlencode({
+              "serviceKey": key,
+              "startDate": start.strftime("%m/%d/%Y"),
+              "endDate": now.strftime("%m/%d/%Y")
+          })
+
+          request = urllib.request.Request(
+              api + "?" + params,
+              headers={"User-Agent": "Mozilla/5.0"}
+          )
+
+          try:
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  print("HTTP status:", response.status)
+                  root = ET.fromstring(response.read())
+          except urllib.error.HTTPError as e:
+              raise SystemExit(f"HTTP ERROR: {e.code}")
+          except Exception as e:
+              raise SystemExit(type(e).__name__)
+
+          for element in root.iter():
+              element.tag = element.tag.split("}")[-1]
+
+          articles = []
+
+          for item in root.iter():
+              fields = {
+                  child.tag: "".join(child.itertext()).strip()
+                  for child in item
+              }
+
+              if not any(k.lower() in ("title", "newstitle") for k in fields):
+                  continue
+
+              articles.append({
+                  k: v.replace(key, "***")
+                  for k, v in fields.items()
+                  if k.lower() not in ("servicekey", "apikey")
+              })
+
+          if not articles:
+              print("XML fields:", sorted(set(e.tag for e in root.iter())))
+              raise SystemExit("No policy news received")
+
+          result = {
+              "updated_at": now.isoformat(),
+              "source": "대한민국 정책브리핑",
+              "articles": articles
+          }
+
+          with open("policy.json", "w", encoding="utf-8") as f:
+              json.dump(result, f, ensure_ascii=False, indent=2)
+
+          print("Saved", len(articles), "policy articles")
+          PY
+
+      - name: Save Data
+        run: |
+          git config user.name "narahanun-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add policy.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Update policy news"
+            git pull --rebase
+            git push
+          fi
